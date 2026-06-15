@@ -118,6 +118,7 @@
             line-height: 1.4;
         }
         
+        /* Time Section Styles */
         .time-box {
             background: #edf7ed;
             border: 1px solid #c8e6c9;
@@ -125,21 +126,34 @@
             padding: 12px;
             margin-bottom: 12px;
         }
-        .time-input-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 10px;
-        }
-        .time-field-wrap {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-        }
-        .time-field-wrap label {
-            font-size: 11px;
+        .half-header {
+            font-size: 13px;
             font-weight: bold;
             color: var(--secondary);
+            margin: 0 0 8px 0;
             text-transform: uppercase;
+            border-bottom: 1px dashed #c8e6c9;
+            padding-bottom: 2px;
+        }
+        .time-control-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 8px;
+        }
+        .time-control-row label {
+            font-size: 12px;
+            font-weight: 500;
+            width: 85px;
+        }
+        .timer-action-btn {
+            padding: 6px 10px;
+            font-size: 12px;
+            background-color: var(--primary);
+            border-radius: 4px;
+        }
+        .timer-action-btn.active-run {
+            background-color: var(--danger);
         }
 
         .stat-grid {
@@ -159,9 +173,16 @@
             gap: 5px;
         }
         .counter-btn { background-color: var(--accent); font-size: 18px; padding: 8px; }
-        .share-btn { background-color: #ff9800; margin-top: 12px; width: 100%; font-size: 15px; }
+        
+        .share-row-layout {
+            display: flex;
+            gap: 8px;
+            margin-top: 12px;
+        }
+        .sms-btn { background-color: #ff9800; flex: 1; font-size: 14px; padding: 10px; }
+        .email-btn { background-color: #0288d1; flex: 1; font-size: 14px; padding: 10px; }
+
         .spreadsheet-btn { background-color: var(--spreadsheet); width: 100%; padding: 14px; font-size: 16px; margin-top: 15px;}
-        .share-all-btn { background-color: var(--shareall); width: 100%; padding: 14px; font-size: 16px; margin-top: 10px;}
         .delete-btn { background-color: var(--danger); padding: 5px 10px; font-size: 12px; }
     </style>
 </head>
@@ -221,35 +242,28 @@
         <div id="roster-container"></div>
         
         <button class="spreadsheet-btn" onclick="exportToCSV()">📊 Export Stats to Spreadsheet (CSV)</button>
-        <button class="share-all-btn" onclick="shareEntireRosterSummary()">📲 Share Complete Squad Summary</button>
+        
+        <div class="share-row-layout">
+            <button class="sms-btn" onclick="shareEntireRosterSummary('sms')">💬 Text Squad Summary</button>
+            <button class="email-btn" onclick="shareEntireRosterSummary('email')">✉️ Email Squad Summary</button>
+        </div>
     </div>
 
     <script>
-        // IMMUTABLE STRUCTURAL AUTO-CLEAN ENGINE
-        // Wipes any broken storage blocks from older stopwatch experiments on launch
         let statsSchema = [];
         let players = [];
+        let clockInterval = null;
 
         try {
-            let rawSchema = localStorage.getItem('clean_v7_schema');
-            let rawPlayers = localStorage.getItem('clean_v7_players');
-            
+            let rawSchema = localStorage.getItem('gh_soccer_schema_v9');
+            let rawPlayers = localStorage.getItem('gh_soccer_players_v9');
             if (rawSchema) statsSchema = JSON.parse(rawSchema);
             if (rawPlayers) players = JSON.parse(rawPlayers);
-            
-            // Check if corrupt structural elements are present, clear if true
-            if (players.length > 0 && players[0].timerState !== undefined) {
-                localStorage.clear();
-                statsSchema = [];
-                players = [];
-            }
         } catch(e) {
-            localStorage.clear();
             statsSchema = [];
             players = [];
         }
 
-        // Apply clean modern timestamp format
         document.getElementById('match-date').valueAsDate = new Date();
 
         function changeType(type) {
@@ -265,8 +279,8 @@
         }
 
         function saveAppState() {
-            localStorage.setItem('clean_v7_schema', JSON.stringify(statsSchema));
-            localStorage.setItem('clean_v7_players', JSON.stringify(players));
+            localStorage.setItem('gh_soccer_schema_v9', JSON.stringify(statsSchema));
+            localStorage.setItem('gh_soccer_players_v9', JSON.stringify(players));
             renderInterface();
         }
 
@@ -317,19 +331,57 @@
                 height: hInp.value.trim() || "N/A",
                 weight: wInp.value.trim() || "N/A",
                 stats: initialStats,
-                h1Play: "", h1Sat: "",
-                h2Play: "", h2Sat: ""
+                h1Play: 0, h1Sat: 0,
+                h2Play: 0, h2Sat: 0,
+                activeClock: null // Track which stopwatch is active
             });
 
             nameInp.value = ''; jerseyInp.value = ''; posInp.value = ''; ageInp.value = ''; hInp.value = ''; wInp.value = '';
             saveAppState();
         }
 
-        function updateTimeVal(playerId, key, val) {
+        function updateTimeManual(playerId, key, val) {
             let player = players.find(p => p.id === playerId);
             if (player) {
-                player[key] = val;
-                localStorage.setItem('clean_v7_players', JSON.stringify(players));
+                player[key] = parseFloat(val) || 0;
+                localStorage.setItem('gh_soccer_players_v9', JSON.stringify(players));
+            }
+        }
+
+        // Toggles individual stopwatches and automatically pauses opponents
+        function toggleClock(playerId, clockType) {
+            let player = players.find(p => p.id === playerId);
+            if (!player) return;
+
+            if (player.activeClock === clockType) {
+                player.activeClock = null;
+            } else {
+                player.activeClock = clockType;
+            }
+
+            localStorage.setItem('gh_soccer_players_v9', JSON.stringify(players));
+            renderInterface();
+            startGlobalTicker();
+        }
+
+        // Secure background engine to advance timers every 60 seconds without storage locks
+        function startGlobalTicker() {
+            let dynamicActive = players.some(p => p.activeClock !== null);
+            if (!dynamicActive) {
+                if (clockInterval) { clearInterval(clockInterval); clockInterval = null; }
+                return;
+            }
+
+            if (!clockInterval) {
+                clockInterval = setInterval(() => {
+                    players.forEach(p => {
+                        if (p.activeClock) {
+                            p[p.activeClock] = (parseFloat(p[p.activeClock]) || 0) + 1;
+                        }
+                    });
+                    localStorage.setItem('gh_soccer_players_v9', JSON.stringify(players));
+                    renderInterface();
+                }, 60000); // Ticks precisely once a minute
             }
         }
 
@@ -358,8 +410,8 @@
             msg += `Player: #${p.jersey} ${p.name}\n`;
             msg += `Position: ${p.position} | Age: ${p.age}\n`;
             msg += `------------------------\n`;
-            msg += `⏱️ 1st Half -> Played: ${p.h1Play || '0'} min | Benched: ${p.h1Sat || '0'} min\n`;
-            msg += `⏱️ 2nd Half -> Played: ${p.h2Play || '0'} min | Benched: ${p.h2Sat || '0'} min\n`;
+            msg += `⏱️ H1 Played: ${p.h1Play || '0'} min | Sat: ${p.h1Sat || '0'} min\n`;
+            msg += `⏱️ H2 Played: ${p.h2Play || '0'} min | Sat: ${p.h2Sat || '0'} min\n`;
             msg += `------------------------\n`;
             
             statsSchema.forEach(stat => {
@@ -368,19 +420,19 @@
             return msg;
         }
 
-        function sendSingleShare(id) {
+        function sendDirectIndividualShare(id, targetMedium) {
             let p = players.find(player => player.id === id);
             if (!p) return;
             let text = compileIndividualMessage(p);
 
-            if (navigator.share) {
-                navigator.share({ title: `${p.name} Stats`, text: text }).catch(console.error);
+            if (targetMedium === 'sms') {
+                window.location.href = `sms:?&body=${encodeURIComponent(text)}`;
             } else {
-                window.location.href = `mailto:?subject=${encodeURIComponent(p.name + ' Session Update')}&body=${encodeURIComponent(text)}`;
+                window.location.href = `mailto:?subject=${encodeURIComponent(p.name + ' Match Data Update')}&body=${encodeURIComponent(text)}`;
             }
         }
 
-        function shareEntireRosterSummary() {
+        function shareEntireRosterSummary(targetMedium) {
             if (players.length === 0) {
                 alert("Roster is empty.");
                 return;
@@ -401,8 +453,8 @@
                 masterMsg += `\n\n------------------------\n\n`;
             });
 
-            if (navigator.share) {
-                navigator.share({ title: `Full Team Summary`, text: masterMsg }).catch(console.error);
+            if (targetMedium === 'sms') {
+                window.location.href = `sms:?&body=${encodeURIComponent(masterMsg)}`;
             } else {
                 window.location.href = `mailto:?subject=${encodeURIComponent('Full Team Summary Report')}&body=${encodeURIComponent(masterMsg)}`;
             }
@@ -471,33 +523,6 @@
             const container = document.getElementById('roster-container');
             container.innerHTML = players.length === 0 ? '<p style="text-align:center; color:#888; padding:10px;">Roster empty. Register players above.</p>' : '';
 
+            container.innerHTML = '';
             players.forEach(p => {
-                let playerRow = document.createElement('div');
-                playerRow.className = 'player-row';
-
-                let profile = document.createElement('div');
-                profile.className = 'player-profile';
-                profile.innerHTML = `
-                    <div class="player-info">
-                        <p class="player-name">#${p.jersey} ${p.name}</p>
-                        <p class="player-meta"><strong>Pos:</strong> ${p.position} | Age: ${p.age} | Ht: ${p.height} | Wt: ${p.weight}</p>
-                    </div>
-                    <button class="delete-btn" onclick="dropPlayer(${p.id})">Drop</button>
-                `;
-                playerRow.appendChild(profile);
-
-                let timeBox = document.createElement('div');
-                timeBox.className = 'time-box';
-                timeBox.innerHTML = `
-                    <div class="time-input-grid">
-                        <div class="time-field-wrap">
-                            <label>1st Half Played (Mins)</label>
-                            <input type="number" placeholder="0" value="${p.h1Play || ''}" oninput="updateTimeVal(${p.id}, 'h1Play', this.value)">
-                            <label>1st Half Benched (Mins)</label>
-                            <input type="number" placeholder="0" value="${p.h1Sat || ''}" oninput="updateTimeVal(${p.id}, 'h1Sat', this.value)">
-                        </div>
-                        <div class="time-field-wrap">
-                            <label>2nd Half Played (Mins)</label>
-                            <input type="number" placeholder="0" value="${p.h2Play || ''}" oninput="updateTimeVal(${p.id}, 'h2Play', this.value)">
-                            <label>2nd Half Benched (Mins)</label>
-                            <input type="number" placeholder="0" value="${p.h2Sat || ''}" oninput="updateT
+                let playerRow = document.createElement(
